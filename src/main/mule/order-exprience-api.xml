@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xmlns:http="http://www.mulesoft.org/schema/mule/http"
+	xmlns="http://www.mulesoft.org/schema/mule/core"
+	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+	<configuration-properties doc:name="Configuration properties" doc:id="2133d70f-3a56-4ea8-85ba-bd57d2fa9395" file="config.yaml" />
+	<http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config" doc:id="dfebfca2-a2f8-45bb-8373-dd418324522c" >
+		<http:listener-connection host="0.0.0.0" port="8083" />
+	</http:listener-config>
+	<http:request-config name="HTTP_Request_configuration" doc:name="HTTP Request configuration" doc:id="be535d25-08f4-4bf3-8fec-1e736971d4bc" responseTimeout="#[8000]" >
+		<http:request-connection host="${process.host}" port="${process.port}" />
+	</http:request-config>
+	<flow name="order-experience-apiFlow" doc:id="13b960a8-086b-4e4f-8718-47f2ee7fe1cb" >
+		<http:listener doc:name="Listener" doc:id="57ff16a5-33d7-4876-b90f-b56e516755a3" config-ref="HTTP_Listener_config" path="/orders" allowedMethods="GET">
+			<http:error-response statusCode="#[vars.httpStatus default 500]">
+				<http:body ><![CDATA[#[payload]]]></http:body>
+			</http:error-response>
+		</http:listener>
+		<logger level="INFO" doc:name="Start Logger" doc:id="5e1a8308-d1aa-4fff-99d8-ff6a6f915d6f" message="#['START Experience api get-orders correlationId=' ++ correlationId]"/>
+		<http:request method="GET" doc:name="Call Process API" doc:id="78b185ae-b371-43f9-af26-2ff7fe362827" config-ref="HTTP_Request_configuration" path="/process/orders">
+			<http:query-params ><![CDATA[#[attributes.queryParams]]]></http:query-params>
+		</http:request>
+		<ee:transform doc:name="Transform Message" doc:id="ee67b821-777e-4ca0-873e-d106e9785ef1" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+(payload default []) map ((order) -> {
+    orderId: order.orderId,
+    status: order.status,
+    total: order.total,
+    orderDate: order.orderDate,
+    isHighValue: order.isHighValue
+})]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<logger level="INFO" doc:name="END Logger" doc:id="5fab8d4a-8772-4a34-b1db-ef21e0eea7f6" message="#['END Experience api get-orders correlationId=' ++ correlationId]"/>
+		<error-handler >
+			<on-error-propagate enableNotifications="true" logException="true" doc:name="503 connectivity" doc:id="9dc60e17-6e06-42bd-a1af-8a1067095c15" type="HTTP:CONNECTIVITY">
+				<set-variable value="#[503]" doc:name="Set Variable" doc:id="b4c34d4d-5e90-4fbf-98f8-e3abc3fd2a0c" variableName="httpStatus"/>
+				<ee:transform doc:name="Transform Message" doc:id="d1860802-9ded-4b70-8adf-922288209190" >
+					<ee:message >
+						<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+{
+    error: "SERVICE_UNAVAILABLE",
+    message: "A downstream service is unavailable. Please retry later.",
+    correlationId: correlationId
+}]]></ee:set-payload>
+					</ee:message>
+				</ee:transform>
+			</on-error-propagate>
+			<on-error-propagate enableNotifications="true" logException="true" doc:name="Handle Bad request" doc:id="9c547fd2-3d87-49e4-9fb7-a592cd37ad5e" type="HTTP:BAD_REQUEST">
+				<set-variable value="#[400]" doc:name="Set Variable" doc:id="bb894665-85f7-44a8-8ef3-12f8337e6c92" variableName="httpStatus"/>
+				<ee:transform doc:name="Transform Message" doc:id="7ddc018b-3815-4bb5-a4cd-c2c5233b4a67" >
+					<ee:message >
+						<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+{
+    error: "BAD_REQUEST",
+    message: "The request was rejected by a downstream service. Check the request parameters.",
+    correlationId: correlationId
+}]]></ee:set-payload>
+					</ee:message>
+				</ee:transform>
+			</on-error-propagate>
+			<on-error-propagate enableNotifications="true" logException="true"
+    doc:name="Handle Too Many Requests" type="HTTP:TOO_MANY_REQUESTS">
+    <set-variable value="#[429]" variableName="httpStatus" doc:name="Set HTTP 429"/>
+    <ee:transform doc:name="Build 429 body">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    error: "TOO_MANY_REQUESTS",
+    message: "Rate limit exceeded. Please retry later.",
+    correlationId: correlationId
+}]]></ee:set-payload>
+        </ee:message>
+    </ee:transform>
+</on-error-propagate>
+			<on-error-propagate enableNotifications="true" logException="true" doc:name="500 Error" doc:id="eca93266-7c44-448a-8a4e-af484ebda121" type="ANY">
+				<set-variable value="#[500]" doc:name="Set Variable" doc:id="d1970041-7177-4a56-8916-564b71a7e9bc" variableName="httpStatus"/>
+				<ee:transform doc:name="Transform Message" doc:id="8a15c9f9-0925-448b-a52d-b90d3a33bb41" >
+					<ee:message >
+						<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+{
+    error: "INTERNAL_SERVER_ERROR",
+    message: "An unexpected error occurred. Please contact support.",
+    correlationId: correlationId
+}]]></ee:set-payload>
+					</ee:message>
+				</ee:transform>
+			</on-error-propagate>
+		</error-handler>
+	</flow>
+</mule>
